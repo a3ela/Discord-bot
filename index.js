@@ -4,12 +4,14 @@ const { OpenAI } = require("openai");
 require("dotenv").config();
 
 const token = process.env.DISCORD_TOKEN;
-const xaiApiKey = process.env.XAI_API_KEY;
+// Groq key. The old XAI_API_KEY name is still accepted so existing deploys
+// (e.g. Render env vars) keep working, but GROQ_API_KEY is the right name.
+const groqApiKey = process.env.GROQ_API_KEY || process.env.XAI_API_KEY;
 
-// 1. Initialize Grok (xAI) using the OpenAI package
-// We change the baseURL so it points to Grok instead of ChatGPT
+// 1. Initialize the model client against Groq's OpenAI-compatible endpoint.
+// This is Groq, not xAI — the key must be a Groq key (gsk_...).
 const grok = new OpenAI({
-  apiKey: xaiApiKey,
+  apiKey: groqApiKey,
   baseURL: "https://api.groq.com/openai/v1",
 });
 
@@ -79,7 +81,8 @@ client.on(Events.MessageCreate, async (message) => {
     try {
       // 4. Ask Grok for a response
       const completion = await grok.chat.completions.create({
-        model: "llama-3.3-70b-versatile",
+        model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+        max_tokens: 400,
         messages: [
           {
             role: "system",
@@ -140,21 +143,43 @@ Stay in character at all times. Respond only as Sylus.`,
         ],
       });
 
-      const reply = completion.choices[0].message.content;
+      const reply = completion.choices[0].message.content?.trim();
 
-      // 5. Send the reply back to Discord
-      await message.reply(reply);
+      // 5. Send the reply back to Discord (2000 chars is Discord's limit)
+      if (reply) await message.reply(reply.slice(0, 2000));
     } catch (error) {
-      console.error("Grok had an issue:", error);
-      message.reply(
-        "Something went wrong in the N109 Zone... (Check your API Key/Balance)Something went wrong in the N109 Zone... (Check your API Key/Balance)",
-      );
+      const status = error?.status ?? "no-status";
+      const code = error?.code ?? error?.error?.code ?? "no-code";
+      console.error(`Grok had an issue [${status} / ${code}]: ${error?.message}`);
+
+      if (status === 404) {
+        console.error(
+          "  -> Model ID retired or unavailable to this key. Set GROQ_MODEL to a current model.",
+        );
+      } else if (status === 401) {
+        console.error(
+          "  -> Not a valid Groq key. It must come from console.groq.com (gsk_...), not xAI.",
+        );
+      } else if (status === 429) {
+        console.error("  -> Rate limited or out of credits on Groq.");
+      }
+
+      try {
+        await message.reply(
+          `Something went wrong in the N109 Zone... (error ${status})`,
+        );
+      } catch (replyError) {
+        console.error("Could not send the error reply:", replyError?.message);
+      }
     }
   }
 });
 
 // Log in to Discord with your client's token
-client.login(token);
+client.login(token).catch((error) => {
+  console.error("Discord login failed:", error?.message ?? error);
+  process.exit(1);
+});
 
 // your discord bot code above...
 
